@@ -1,0 +1,29 @@
+{
+ "cfnGather": {
+  "gather": {
+   "this": {
+    "properties": {
+     "Entries": {
+      "path": "/Entries"
+     },
+     "MaxEntries": {
+      "path": "/MaxEntries"
+     }
+    }
+   }
+  },
+  "schema": {
+   "properties": {
+    "this": {
+     "properties": {
+      "Entries": {
+       "maxItems": {
+        "$data": "/this/MaxEntries"
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
