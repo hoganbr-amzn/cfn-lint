@@ -3,6 +3,7 @@ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 SPDX-License-Identifier: MIT-0
 """
 
+import io
 import json
 import logging
 from test.testlib.testcase import BaseTestCase
@@ -142,3 +143,71 @@ class TestDecode(BaseTestCase):
     def test_decode_yaml_empty(self):
         template = cfnlint.decode.cfn_yaml.loads("")
         self.assertEqual(template, {})
+
+    def test_decode_json_raw_c1_control_character(self):
+        for code_point in [0x7F, 0x80, 0x9F]:
+            with self.subTest(code_point=hex(code_point)):
+                value = f"price{chr(code_point)}"
+                template, matches = cfnlint.decode.decode_str(
+                    json.dumps({"Description": value}, ensure_ascii=False)
+                )
+                self.assertListEqual(matches, [])
+                self.assertEqual(template["Description"], value)
+
+    def test_decode_json_raw_c1_control_character_json_error(self):
+        _, matches = cfnlint.decode.decode_str('{"Description": "price\x80",}')
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].rule.id, "E0000")
+        self.assertEqual(
+            matches[0].message, "Expecting property name enclosed in double quotes"
+        )
+
+    def test_decode_json_raw_c1_control_character_in_key(self):
+        template, matches = cfnlint.decode.decode_str('{"Desc\x80ription": "a"}')
+        self.assertListEqual(matches, [])
+        self.assertEqual(template["Desc\x80ription"], "a")
+
+    def test_decode_json_raw_c1_control_character_stdin(self):
+        with patch("sys.stdin", io.StringIO('{"Description": "price\x80"}')):
+            template, matches = cfnlint.decode.decode(None)
+        self.assertListEqual(matches, [])
+        self.assertEqual(template["Description"], "price\x80")
+
+    def test_decode_json_raw_c1_control_character_extra_data(self):
+        _, matches = cfnlint.decode.decode_str('{"Description": "price\x80"} x')
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].rule.id, "E0000")
+        self.assertEqual(matches[0].message, "Extra data")
+
+    def test_decode_json_raw_c1_control_character_and_noncharacter(self):
+        for value in ["\x80\ufffe", "\ufffe\x80", "\x80\uffff"]:
+            with self.subTest(value=value.encode("unicode_escape")):
+                _, matches = cfnlint.decode.decode_str(
+                    json.dumps({"Description": value}, ensure_ascii=False)
+                )
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0].rule.id, "E0000")
+                self.assertIn("unacceptable character", matches[0].message)
+
+    def test_decode_raw_c1_control_character_not_json(self):
+        _, matches = cfnlint.decode.decode_str("\x80")
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].rule.id, "E0000")
+        self.assertIn("unacceptable character #x0080", matches[0].message)
+
+    def test_decode_yaml_raw_c1_control_character(self):
+        _, matches = cfnlint.decode.decode_str('Description: "price\x80"\n')
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].rule.id, "E0000")
+        self.assertIn("unacceptable character #x0080", matches[0].message)
+
+    def test_decode_json_raw_c1_control_character_missing_value(self):
+        _, matches = cfnlint.decode.decode_str('{"Description": , "x": "a\x80"}')
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].rule.id, "E0000")
+        self.assertIn("unacceptable character #x0080", matches[0].message)
+
+    def test_decode_raw_c1_control_character_bytes(self):
+        _, matches = cfnlint.decode.decode_str('{"Description": "a\x80"}'.encode())
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].rule.id, "E0000")

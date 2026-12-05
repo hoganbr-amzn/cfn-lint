@@ -24,6 +24,7 @@ except ImportError:
 
 from yaml.constructor import ConstructorError, SafeConstructor
 from yaml.parser import ParserError
+from yaml.reader import ReaderError
 from yaml.scanner import ScannerError
 
 from cfnlint.decode.mark import Mark
@@ -68,6 +69,18 @@ class CfnParseError(ConstructorError):
         # Now for your custom code...
         self.filename = filename
         self.matches = errors
+
+
+class CfnReaderError(CfnParseError):
+    """
+    Error thrown when the YAML reader rejects a character. Keeps the text
+    so the caller can try it as JSON, which allows more characters.
+    """
+
+    def __init__(self, filename, errors, source: str, character: int):
+        super().__init__(filename, errors)
+        self.source = source
+        self.character = character
 
 
 def build_match(filename, message, line_number, column_number, key):
@@ -469,6 +482,21 @@ def loads(yaml_string, fname=None):
     except (ScannerError, ParserError):
         # Let YAML parsing errors bubble up so decode.py can handle JSON fallback
         raise
+    except ReaderError as exc:
+        raise CfnReaderError(
+            fname,
+            [
+                build_match(
+                    filename=fname,
+                    message=f"Template could not be parsed: {str(exc)}",
+                    line_number=0,
+                    column_number=0,
+                    key="",
+                )
+            ],
+            yaml_string,
+            exc.character,
+        ) from exc
     except Exception as exc:
         raise CfnParseError(
             fname,

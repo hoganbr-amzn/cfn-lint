@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT-0
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -97,6 +98,25 @@ class TestLint(TestCase):
         filename = "test/fixtures/templates/bad/core/config_invalid_json.json"
         matches = self.helper_lint_string_from_file_all(filename=filename)
         self.assertEqual(["E0000"], [match.rule.id for match in matches])
+
+    def test_json_template_raw_c1_control_character(self):
+        template = {
+            "Resources": {
+                "Topic": {
+                    "Type": "AWS::SNS::Topic",
+                    "Properties": {"DisplayName": "price\x80", "Bogus": 1},
+                }
+            }
+        }
+        matches = lint(
+            json.dumps(template, ensure_ascii=False, indent=2),
+            config=ManualArgs(regions=["us-east-1"]),
+        )
+        self.assertEqual(
+            [("E3002", 7)],
+            [(match.rule.id, match.linenumber) for match in matches],
+            f"Got matches: {matches!r}",
+        )
 
     def test_issues_template(self):
         filename = "test/fixtures/templates/bad/issues.yaml"

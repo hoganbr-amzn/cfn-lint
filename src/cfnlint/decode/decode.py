@@ -21,6 +21,20 @@ LOGGER = logging.getLogger(__name__)
 Matches = List[Match]
 Decode = Tuple[Union[Dict[str, Any], None], Matches]
 
+# The YAML reader rejects DEL and the C1 controls, but JSON allows them
+# unescaped in strings and CloudFormation accepts them in JSON templates.
+_JSON_ONLY_CHARACTERS = range(0x7F, 0xA0)
+
+
+def _is_json_only_character_error(err: cfn_yaml.CfnReaderError) -> bool:
+    # U+FFFE and U+FFFF are rejected by CloudFormation in JSON templates too.
+    return (
+        isinstance(err.source, str)
+        and err.character in _JSON_ONLY_CHARACTERS
+        and "\ufffe" not in err.source
+        and "\uffff" not in err.source
+    )
+
 
 def decode_str(s: str) -> Decode:
     """Decode the string s into an object."""
@@ -71,6 +85,23 @@ def _decode(
         matches.append(
             create_match_file_error(filename, "Cannot read file contents: {filename}")
         )
+    except cfn_yaml.CfnReaderError as err:
+        matches = err.matches
+        if _is_json_only_character_error(err):
+            try:
+                # Parse the text the reader kept: json_f(payload) would
+                # re-read stdin, which is already consumed.
+                template = cfn_json.loads(err.source)
+                matches = []
+            except cfn_json.JSONDecodeError as json_errs:
+                matches = _json_decode_error_matches(json_errs, filename)
+            except JSONDecodeError as json_err:
+                # "Expecting value" means the text is not JSON, so the YAML
+                # reader's error is the useful one.
+                if json_err.msg != "Expecting value":
+                    matches = [create_match_json_parser_error(json_err, filename)]
+            except Exception as json_err:  # pylint: disable=W0703
+                LOGGER.debug("Tried to parse %s as JSON: %s", filename, json_err)
     except cfn_yaml.CfnParseError as err:
         matches = err.matches
     except ParserError as err:
@@ -87,19 +118,7 @@ def _decode(
             try:
                 template = json_f(payload)
             except cfn_json.JSONDecodeError as json_errs:
-                for json_err in json_errs.matches:
-                    matches.append(
-                        Match(
-                            message=json_err.message,
-                            filename=filename,
-                            linenumber=json_err.linenumber,
-                            columnnumber=json_err.columnnumber,
-                            linenumberend=json_err.linenumberend,
-                            columnnumberend=json_err.columnnumberend,
-                            rule=json_err.rule,
-                            parent_id=json_err.parent_id,
-                        )
-                    )
+                matches = _json_decode_error_matches(json_errs, filename)
             except JSONDecodeError as json_err:
                 if hasattr(json_err, "msg"):
                     if json_err.msg in [
@@ -134,6 +153,24 @@ def _decode(
     if matches:
         return None, matches
     return template, matches
+
+
+def _json_decode_error_matches(
+    json_errs: cfn_json.JSONDecodeError, filename: str | None
+) -> Matches:
+    return [
+        Match(
+            message=json_err.message,
+            filename=filename,
+            linenumber=json_err.linenumber,
+            columnnumber=json_err.columnnumber,
+            linenumberend=json_err.linenumberend,
+            columnnumberend=json_err.columnnumberend,
+            rule=json_err.rule,
+            parent_id=json_err.parent_id,
+        )
+        for json_err in json_errs.matches
+    ]
 
 
 def create_match_yaml_parser_error(parser_error, filename):
